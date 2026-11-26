@@ -1,0 +1,9 @@
+# Python virtual environment (rebuild with requirements.txt)
+.venv/
+__pycache__/
+
+# Whisper model (downloaded on first start)
+models/
+
+# Your dictated texts (private)
+transcripts.log
