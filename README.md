@@ -1,22 +1,30 @@
 # voice-type
 
-Push-to-talk dictation for the whole desktop. Hold **Right Ctrl**, speak, release:
-the text is pasted where your cursor is, in any app.
+Push-to-talk dictation for the whole desktop. Hold **Right Ctrl** (or the mouse
+**back** button), speak, release: the text is pasted where your cursor is, in any app.
+The mouse **forward** button presses Enter.
 
 Speech-to-text runs locally with Whisper (`large-v3-turbo`) on the NVIDIA GPU.
 No cloud, no API key, no cost. Spanish, English and many other languages work.
 
 ## How it works
 
-1. You hold Right Ctrl. The app opens the microphone.
+1. You hold Right Ctrl or the mouse back button. The app opens the microphone.
 2. A high beep plays when the microphone is ready. Start speaking.
-3. You release Right Ctrl. A low beep plays.
+3. You release the key/button. A low beep plays.
 4. Whisper converts the audio to text (about 1 second on a GTX 1080).
 5. The text is put in the KDE clipboard and the app presses Ctrl+V for you.
 6. The text is also saved in `transcripts.log`.
 
-The app only listens to the key, it does not block it: Right Ctrl shortcuts
+The mouse forward button presses Enter, after any text that is still being transcribed.
+
+The keyboard is only listened to, not blocked: Right Ctrl shortcuts
 (like Right Ctrl+C) still work and are ignored by the app.
+
+The mouse is taken over while the app runs: all its events go through the app
+to a virtual copy, except the back/forward buttons (so they no longer go back/forward
+in the browser). Linux gives the mouse back automatically when the app ends,
+also after a crash or a power cut.
 
 ## Requirements
 
@@ -45,7 +53,8 @@ Restart the app after changing `config.toml`.
 
 | Setting | What it does |
 |---|---|
-| `hotkey` | Key to hold while speaking (default `KEY_RIGHTCTRL`) |
+| `hotkeys` | Keys or mouse buttons to hold while speaking, any of them works (default `["KEY_RIGHTCTRL", "BTN_SIDE"]`) |
+| `enter_button` | Mouse button that presses Enter (default `BTN_EXTRA`, the forward button) |
 | `min_hold_seconds` | Shorter presses are ignored (default `0.3`) |
 | `sounds` | Beeps on start and stop (`true` / `false`) |
 | `language` | `"es"`, `"en"`, or `"auto"` to detect it every time |

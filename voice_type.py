@@ -1,12 +1,14 @@
 """voice-type: hold a key, speak, release it, and the text is pasted where the cursor is.
 
 The big picture (what happens, in order):
-  1. main() starts: reads config.toml, finds the keyboards, loads Whisper on the GPU.
-  2. main() waits for keyboard events in an endless loop.
-  3. Right Ctrl pressed  -> Recorder starts recording the microphone.
-  4. Right Ctrl released -> Recorder stops, the audio goes into a queue (a waiting line).
+  1. main() starts: reads config.toml, finds the keyboards and mice, loads Whisper on the GPU.
+  2. main() waits for keyboard and mouse events in an endless loop.
+  3. Hotkey pressed (Right Ctrl or mouse "back")  -> Recorder starts recording the microphone.
+  4. Hotkey released -> Recorder stops, the audio goes into a queue (a waiting line).
   5. A second thread (transcription_worker) takes audio from the queue,
      turns it into text with Whisper, saves it to the log, and pastes it.
+  6. Enter button pressed (mouse "forward") -> an Enter goes into the same queue,
+     so it is pressed after the text that was dictated before it.
 
 Why a second thread: transcribing takes ~1 second. If main() did it, it could not
 listen to the keyboard during that time. With two threads, both happen at the same time.
@@ -84,24 +86,26 @@ def load_config():
         return tomllib.load(config_file)
 
 
-# --- Keyboards ------------------------------------------------------------------
-def find_keyboards(hotkey_code):
-    """Return every input device that has the hotkey (there can be more than one keyboard)."""
+# --- Keyboards and mice -----------------------------------------------------------
+def find_input_devices(codes):
+    """Return every keyboard or mouse that has at least one of these keys/buttons."""
     # On Linux every input device (keyboard, mouse, ...) is a file in /dev/input/,
     # like /dev/input/event18. Reading that file gives you its key presses.
     # Only users in the "input" group are allowed to read these files.
-    keyboards = []  # An empty list (like [] in PHP).
+    devices = []  # An empty list (like [] in PHP).
     for path in evdev.list_devices():  # Like foreach (devices as path) in PHP.
         device = evdev.InputDevice(path)
 
-        # capabilities() says what the device can send. EV_KEY = the list of its keys.
+        # capabilities() says what the device can send. EV_KEY = the list of its keys
+        # (mouse buttons count as keys too).
         # .get(key, default) is like $array[key] ?? default in PHP.
         keys = device.capabilities().get(ecodes.EV_KEY, [])
 
+        # any(...) is true if at least one code is in the device's keys.
         # "in" checks if a value is in a list, like in_array() in PHP.
-        if hotkey_code in keys:
-            keyboards.append(device)  # Like $keyboards[] = $device in PHP.
-    return keyboards
+        if any(code in keys for code in codes):
+            devices.append(device)  # Like $devices[] = $device in PHP.
+    return devices
 
 
 # --- Microphone -----------------------------------------------------------------
@@ -159,7 +163,21 @@ class Recorder:
         return np.concatenate(self.chunks)[:, 0]
 
 
-# --- Paste ----------------------------------------------------------------------
+# --- Paste and Enter ------------------------------------------------------------
+def press_keys(virtual_keyboard, keys):
+    """Press keys together and release them, like a person pressing a shortcut."""
+    # The virtual keyboard looks exactly like a real keyboard for the window.
+    # 1 = key down. We press all keys in order: for Ctrl+V first Ctrl, then V.
+    for key in keys:
+        virtual_keyboard.write(ecodes.EV_KEY, key, 1)  # press
+    virtual_keyboard.syn()  # "Send now": Linux delivers the events written so far.
+
+    # 0 = key up. Release them in the opposite order: first V, then Ctrl.
+    for key in reversed(keys):
+        virtual_keyboard.write(ecodes.EV_KEY, key, 0)  # release
+    virtual_keyboard.syn()
+
+
 def paste_text(text, virtual_keyboard, paste_keys):
     """Put the text in the KDE clipboard, then press the paste shortcut."""
     # Runs this command, like you would in a terminal:
@@ -173,30 +191,36 @@ def paste_text(text, virtual_keyboard, paste_keys):
     )
     time.sleep(0.1)  # Give the clipboard a moment before pasting (like usleep(100000)).
 
-    # Now "press" the paste shortcut with the virtual keyboard.
-    # For the window, this looks exactly like a real keyboard.
-    # 1 = key down. We press all keys: first Ctrl, then V.
-    for key in paste_keys:
-        virtual_keyboard.write(ecodes.EV_KEY, key, 1)  # press
-    virtual_keyboard.syn()  # "Send now": Linux delivers the events written so far.
-
-    # 0 = key up. Release them in the opposite order: first V, then Ctrl.
-    for key in reversed(paste_keys):
-        virtual_keyboard.write(ecodes.EV_KEY, key, 0)  # release
-    virtual_keyboard.syn()
+    # Now "press" the paste shortcut (Ctrl+V) with the virtual keyboard.
+    press_keys(virtual_keyboard, paste_keys)
 
 
 def transcription_worker(
-    audio_queue, model, language, beam_size, initial_prompt, virtual_keyboard, paste_keys
+    job_queue,
+    model,
+    language,
+    beam_size,
+    initial_prompt,
+    virtual_keyboard,
+    paste_keys,
+    last_was_dictation,
 ):
-    """Runs in the background: takes recorded audio, transcribes it and pastes the text.
+    """Runs in the background: transcribes recordings, pastes the text, presses Enter.
 
     This function runs in its own thread (started in main()) and never ends.
+    Jobs are done in order, so an Enter always comes after the text dictated before it.
     """
     while True:
-        # Take the next recording out of the queue. If the queue is empty,
-        # .get() simply waits here until main() puts a new recording in.
-        audio = audio_queue.get()
+        # Take the next job out of the queue. If the queue is empty,
+        # .get() simply waits here until main() puts a new job in.
+        # Every job is a pair (a tuple): ("transcribe", audio) or ("enter", None).
+        # "a, b = pair" unpacks it, like [$a, $b] = $pair in PHP.
+        job_type, audio = job_queue.get()
+
+        if job_type == "enter":
+            press_keys(virtual_keyboard, [ecodes.KEY_ENTER])
+            last_was_dictation.clear()  # New line: the next dictation needs no space.
+            continue
 
         # time.monotonic() is a clock in seconds that is good for measuring durations
         # (it does not jump when the system time changes). Like microtime(true) in PHP.
@@ -237,7 +261,13 @@ def transcription_worker(
         with open(LOG_FILE, "a", encoding="utf-8") as log_file:
             log_file.write(f"{time.strftime('%d.%m.%Y %H:%M:%S')} {line}\n")
 
+        # If the last thing was a dictation (and nothing was typed or clicked since),
+        # start with a space, so two dictations in a row do not stick together.
+        if last_was_dictation.is_set():
+            text = " " + text  # "+" joins strings in Python (PHP uses ".").
+
         paste_text(text, virtual_keyboard, paste_keys)
+        last_was_dictation.set()
 
 
 # --- Main program -----------------------------------------------------------------
@@ -246,10 +276,10 @@ def main():
     config = load_config()
 
     # Turn key names from the config into key numbers: "KEY_RIGHTCTRL" -> 97.
-    hotkey = ecodes.ecodes[config["hotkey"]]
-
-    # The same for a list of names. [f(x) for x in list] is a "list comprehension":
-    # a short loop that builds a new list, like array_map() in PHP.
+    # [f(x) for x in list] is a "list comprehension": a short loop that builds
+    # a new list, like array_map() in PHP.
+    hotkeys = [ecodes.ecodes[name] for name in config["hotkeys"]]
+    enter_button = ecodes.ecodes[config["enter_button"]]
     paste_keys = [ecodes.ecodes[name] for name in config["paste_keys"]]
 
     min_hold_seconds = config["min_hold_seconds"]
@@ -258,11 +288,13 @@ def main():
     # Whisper wants None (not "auto") when it should detect the language.
     language = None if config["language"] == "auto" else config["language"]
 
-    # 2. Find the keyboards. If none: stop the program with this message.
-    keyboards = find_keyboards(hotkey)
-    if not keyboards:
+    # 2. Find the keyboards and mice that have our keys/buttons.
+    # If none: stop the program with this message.
+    # "+" joins two lists: [a, b] + [c] = [a, b, c] (like array_merge() in PHP).
+    devices = find_input_devices(hotkeys + [enter_button])
+    if not devices:
         sys.exit(
-            "No keyboard found. Is your user in the 'input' group? "
+            "No keyboard or mouse found. Is your user in the 'input' group? "
             "(Log out and back in after adding it.)"
         )
 
@@ -287,33 +319,55 @@ def main():
     # It uses /dev/uinput, a Linux feature to create fake input devices.
     virtual_keyboard = evdev.UInput(name="voice-type")
 
-    # 5. Start the transcription thread.
-    # The queue connects the two threads: main() puts recordings in,
+    # 4b. Take over the mice, so our side buttons do not also go "back"/"forward".
+    # For every mouse: create a virtual copy, then grab() the real one.
+    # grab() = only this app receives its events now. The app sends everything
+    # (moving, clicks, wheel) on to the virtual copy, except our buttons.
+    # Linux gives the mouse back by itself when the app ends, in any way.
+    # {} is an empty dictionary (associative array): device path -> virtual copy.
+    virtual_mice = {}
+    for device in devices:
+        keys = device.capabilities().get(ecodes.EV_KEY, [])
+        if ecodes.BTN_LEFT in keys:  # Only mice have a left button.
+            virtual_mice[device.path] = evdev.UInput.from_device(
+                device, name=f"voice-type mouse ({device.name})"
+            )
+            device.grab()
+            print(f"Using mouse: {device.name}")
+
+    # 5. Start the worker thread.
+    # The queue connects the two threads: main() puts jobs in,
     # transcription_worker() takes them out (first in, first out).
-    audio_queue = queue.Queue()
+    job_queue = queue.Queue()
+
+    # A yes/no flag that both threads can use safely at the same time.
+    # "Yes" (set) = the last thing that happened was a pasted dictation.
+    # The worker sets it after pasting; the main loop clears it on any key or click.
+    last_was_dictation = threading.Event()
 
     # target = the function the thread runs. args = its parameters, in order.
     # (a, b, c) with round brackets is a "tuple": a list that cannot be changed.
     worker = threading.Thread(
         target=transcription_worker,
         args=(
-            audio_queue,
+            job_queue,
             model,
             language,
             config["beam_size"],
             config["initial_prompt"],
             virtual_keyboard,
             paste_keys,
+            last_was_dictation,
         ),
         daemon=True,  # Stop this thread automatically when the program quits.
     )
     worker.start()  # From now on, transcription_worker() runs in parallel.
 
-    # 6. Prepare to listen to all keyboards at the same time.
-    # The selector watches every keyboard and tells us which one has new key events.
+    # 6. Prepare to listen to all keyboards and mice at the same time.
+    # The selector watches every device and tells us which one has new events.
     selector = selectors.DefaultSelector()
-    for keyboard in keyboards:
-        selector.register(keyboard, selectors.EVENT_READ)
+    for device in devices:
+        selector.register(device, selectors.EVENT_READ)
 
     # 7. Create the recorder.
     # "lambda: ..." is a small function without a name, like fn() => ... in PHP.
@@ -324,40 +378,59 @@ def main():
         recorder = Recorder()
 
     # State for the loop below.
-    pressed_at = None  # Time when the hotkey was pressed, or None when it is not held.
+    pressed_hotkey = None  # Which hotkey is held right now, or None when none is held.
+    pressed_at = None  # Time when that hotkey was pressed.
     other_key_pressed = False  # True if a shortcut like Ctrl+C was used.
 
-    # 8. The main loop: wait for key events, forever.
-    print(f"Ready. Hold {config['hotkey']} and speak. Press Ctrl+C here to quit.")
+    # 8. The main loop: wait for key and mouse events, forever.
+    print(f"Ready. Hold {' or '.join(config['hotkeys'])} and speak. Press Ctrl+C here to quit.")
     try:
         while True:
-            # select() waits (without using CPU) until a keyboard has new events.
-            # It returns the keyboards that have something to read.
+            # select() waits (without using CPU) until a device has new events.
+            # It returns the devices that have something to read.
             for selected, _ in selector.select():
-                # .read() gives all new events of that keyboard.
-                # Note: we only read, we do not block the key. The key still
-                # reaches your apps as normal.
-                for event in selected.fileobj.read():
-                    # Keyboards also send other event types (like LED or timing
-                    # info). We only care about keys.
+                device = selected.fileobj
+
+                # .read() gives all new events of that device.
+                for event in device.read():
+                    # Is this event one of our keys/buttons?
+                    is_our_key = event.type == ecodes.EV_KEY and (
+                        event.code in hotkeys or event.code == enter_button
+                    )
+
+                    # Mice are taken over by the app (see 4b): send every event
+                    # on to the virtual mouse, except our buttons.
+                    # Keyboards are NOT taken over: their keys (also Right Ctrl)
+                    # reach your apps as normal, we only listen.
+                    if device.path in virtual_mice and not is_our_key:
+                        virtual_mice[device.path].write_event(event)
+
+                    # Devices also send other event types (mouse movement, wheel,
+                    # timing info). For the logic below we only care about keys.
                     if event.type != ecodes.EV_KEY:
                         continue
 
                     # event.code  = which key (a number, e.g. 97 for Right Ctrl)
                     # event.value = 1 pressed, 0 released, 2 held (auto-repeat)
 
-                    # Case A: the hotkey was pressed -> start recording.
-                    if event.code == hotkey and event.value == 1:
+                    # Any other key or click: text was typed or the cursor may have
+                    # moved, so the next dictation should not start with a space.
+                    if event.value == 1 and not is_our_key:
+                        last_was_dictation.clear()
+
+                    # Case A: a hotkey was pressed (and none is held) -> start recording.
+                    if event.code in hotkeys and event.value == 1 and pressed_hotkey is None:
+                        pressed_hotkey = event.code
                         pressed_at = time.monotonic()
                         other_key_pressed = False
                         recorder.start()
                         print("Recording...")
 
-                    # Case B: the hotkey was released (and we were recording) -> stop.
-                    # "elif" is "elseif" in PHP. "is not None" is "!== null".
-                    elif event.code == hotkey and event.value == 0 and pressed_at is not None:
+                    # Case B: the held hotkey was released -> stop recording.
+                    # "elif" is "elseif" in PHP.
+                    elif event.code == pressed_hotkey and event.value == 0:
                         held_seconds = time.monotonic() - pressed_at
-                        pressed_at = None
+                        pressed_hotkey = None
                         audio = recorder.stop()
 
                         # Was it a shortcut (like Right Ctrl+C) or a very short press?
@@ -368,13 +441,19 @@ def main():
                         if config["sounds"]:
                             play_beep(STOP_BEEP_HZ)
 
-                        # Give the audio to the transcription thread. This returns
-                        # immediately, so we keep listening to the keyboard.
-                        audio_queue.put(audio)
+                        # Give the audio to the worker thread. This returns
+                        # immediately, so we keep listening to the devices.
+                        job_queue.put(("transcribe", audio))
 
-                    # Case C: any other key was pressed while the hotkey is held
+                    # Case C: the Enter button was pressed -> queue an Enter.
+                    # It goes through the queue, so it waits for the text before it.
+                    elif event.code == enter_button and event.value == 1:
+                        job_queue.put(("enter", None))
+
+                    # Case D: any other key was pressed while a hotkey is held
                     # -> it is a shortcut, not dictation.
-                    elif event.value == 1 and pressed_at is not None:
+                    # "is not None" is "!== null" in PHP.
+                    elif event.value == 1 and pressed_hotkey is not None:
                         other_key_pressed = True
 
     # try / except / finally works like try / catch / finally in PHP.
@@ -382,8 +461,12 @@ def main():
     except KeyboardInterrupt:
         print("\nBye.")
     finally:
-        # Always runs at the end: remove the virtual keyboard from the system.
+        # Always runs at the end: remove the virtual devices from the system.
+        # (The real mice are given back by Linux when the program ends.)
         virtual_keyboard.close()
+        # .values() gives the values of a dictionary, like array_values() in PHP.
+        for virtual_mouse in virtual_mice.values():
+            virtual_mouse.close()
 
 
 # This is true only when the file is started directly (python voice_type.py),
