@@ -80,7 +80,12 @@ The Whisper model is downloaded to `models/` the first time the app starts.
 
 | File | What it is |
 |---|---|
-| `voice_type.py` | The app |
+| `main.py` | Starts the app and connects the parts (the key/button loop) |
+| `config.py` | Reads `config.toml` |
+| `audio.py` | Microphone recording and beeps |
+| `input_devices.py` | Keyboards, mice, virtual keyboard |
+| `transcriber.py` | Whisper: audio to text, and the log |
+| `dictation.py` | Pastes the text, presses Enter |
 | `run.sh` | Start script (sets the path to the NVIDIA libraries in `.venv`) |
 | `config.toml` | Settings |
 | `requirements.txt` | Python packages |

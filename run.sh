@@ -18,4 +18,4 @@ export LD_LIBRARY_PATH="$SITE_PACKAGES/nvidia/cublas/lib:$SITE_PACKAGES/nvidia/c
 
 # Start the app with the Python from .venv (not the system Python).
 # "exec" replaces this script with Python, so Ctrl+C goes directly to the app.
-exec .venv/bin/python voice_type.py
+exec .venv/bin/python main.py
