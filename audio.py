@@ -12,6 +12,7 @@ SAMPLE_RATE = 16000
 BEEP_SAMPLE_RATE = 48000  # Normal rate for speakers and headphones.
 START_BEEP_HZ = 880  # High beep (880 vibrations per second): the microphone is ready.
 STOP_BEEP_HZ = 440  # Low beep: recording stopped.
+ERROR_BEEP_HZ = 220  # Very low beep: no microphone, or a job failed.
 
 
 # --- Beep sound -----------------------------------------------------------------
@@ -70,19 +71,38 @@ class Recorder:
         self.chunks.append(indata.copy())
 
     def start(self):
-        """Open the microphone. From now on, _on_audio() receives the audio."""
+        """Open the microphone. From now on, _on_audio() receives the audio.
+
+        Returns True if the microphone was opened, False if there is no microphone
+        (for example: the Bluetooth headphones are not connected yet).
+        """
         self.chunks = []  # Forget the previous recording.
-        # Python lets you name the arguments (samplerate=..., channels=...),
-        # like named arguments in PHP 8. channels=1 = mono.
-        # callback=self._on_audio: we pass the method itself (without calling it),
-        # so sounddevice can call it later.
-        self.stream = sd.InputStream(
-            samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=self._on_audio
-        )
-        self.stream.start()
+        # try / except is try / catch in PHP.
+        try:
+            # Python lets you name the arguments (samplerate=..., channels=...),
+            # like named arguments in PHP 8. channels=1 = mono.
+            # callback=self._on_audio: we pass the method itself (without calling it),
+            # so sounddevice can call it later.
+            self.stream = sd.InputStream(
+                samplerate=SAMPLE_RATE, channels=1, dtype="float32", callback=self._on_audio
+            )
+            self.stream.start()
+        # sd.PortAudioError = "the sound system could not open the microphone".
+        # Without this, the error would stop the whole app. Now we only report it,
+        # and the next try works as soon as the headphones are connected.
+        except sd.PortAudioError as error:
+            print(f"No microphone found (headphones connected?): {error}")
+            self.stream = None
+            return False
+        return True
 
     def stop(self):
-        """Close the microphone and return all the recorded audio as one list of numbers."""
+        """Close the microphone and return all the recorded audio as one list of numbers.
+
+        If start() found no microphone, this returns empty audio.
+        """
+        if self.stream is None:
+            return np.zeros(0, dtype=np.float32)  # No microphone was open: empty audio.
         self.stream.stop()
         self.stream.close()  # Closing it lets the headphones go back to normal mode.
         self.stream = None

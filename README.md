@@ -47,7 +47,46 @@ From the project folder:
 
 Stop it with Ctrl+C in that terminal.
 
-Restart the app after changing `config.toml`.
+Restart the app after changing `config.toml` or the code.
+
+## Autostart, stop and restart
+
+The app starts by itself when you log in to KDE, through the file
+`~/.config/autostart/voice-type.desktop` (visible in System Settings → Autostart,
+where you can turn it off or remove it).
+
+- It runs `run.sh` of the project folder, in the branch that is checked out at that moment.
+- There is no terminal: the console output goes to `voice-type.log` (overwritten at every login).
+- If the project folder no longer exists (deleted or moved), the autostart file
+  **deletes itself** at the next login, so no broken entry is left behind.
+  After moving the folder, create the autostart file again with the new path.
+- Only one copy can run at a time: a second one stops with "voice-type is already running".
+
+**Stop it** (without a terminal, for example after autostart):
+
+```bash
+pkill -f voice-type/main.py
+```
+
+Linux then gives the mouse back and removes the virtual devices.
+
+**After editing the app** (code or `config.toml`):
+
+```bash
+pkill -f voice-type/main.py   # 1. stop the running copy
+./run.sh                      # 2. start it in a terminal to see the console, test, Ctrl+C when done
+setsid ./run.sh > voice-type.log 2>&1 &   # 3. start it again in the background, like autostart
+```
+
+Step 3 is optional: the next login starts it anyway.
+
+**If the app hangs** (for example the mouse freezes), run:
+
+```bash
+pkill -USR1 -f voice-type/main.py
+```
+
+The app keeps running and writes where it is stuck into `freeze.log`.
 
 ## Configuration (`config.toml`)
 
@@ -90,12 +129,16 @@ The Whisper model is downloaded to `models/` the first time the app starts.
 | `config.toml` | Settings |
 | `requirements.txt` | Python packages |
 | `transcripts.log` | All dictated texts, with date, language and time taken |
+| `voice-type.log` | Console output when the app is started by autostart |
+| `freeze.log` | Where the app was stuck, written on `pkill -USR1 -f voice-type/main.py` |
 | `.venv/` | Python virtual environment |
 | `models/` | Downloaded Whisper model |
 
 ## Known limits
 
 - Bluetooth headphones need 1–2 seconds to switch to microphone mode. Wait for the high beep.
+- No microphone (headphones not connected): a very low beep, nothing is typed.
+  It works again as soon as the microphone is there, no restart needed.
 - Each dictation replaces the clipboard (the old item stays in Klipper's history).
 - Very short dictations (one word) can be detected as the wrong language.
   Set `language` to `"es"` or `"en"` if this happens often.

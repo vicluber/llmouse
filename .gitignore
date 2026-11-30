@@ -7,3 +7,9 @@ models/
 
 # Your dictated texts (private)
 transcripts.log
+
+# Console output when the app is started by KDE autostart
+voice-type.log
+
+# Where the app is stuck, written on "pkill -USR1 -f voice-type/main.py" (see main.py)
+freeze.log

@@ -18,4 +18,10 @@ export LD_LIBRARY_PATH="$SITE_PACKAGES/nvidia/cublas/lib:$SITE_PACKAGES/nvidia/c
 
 # Start the app with the Python from .venv (not the system Python).
 # "exec" replaces this script with Python, so Ctrl+C goes directly to the app.
-exec .venv/bin/python main.py
+# "$PWD/main.py" = the full path of main.py. Then the process shows up as
+# ".../voice-type/main.py", so it can be found and stopped with:
+#   pkill -f voice-type/main.py
+# "-u" = unbuffered: every message is written to voice-type.log at once.
+# Without it, Python keeps the messages in memory and writes them later
+# (or never, if the app hangs), so the log would miss them.
+exec .venv/bin/python -u "$PWD/main.py"

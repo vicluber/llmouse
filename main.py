@@ -7,6 +7,8 @@ This file starts the app and connects the parts. Each part is in its own file:
   transcriber.py    Whisper: audio -> text (and the log)
   dictation.py      pastes the text, presses Enter
 
+Start:  ./run.sh
+
 The big picture (what happens, in order):
   1. main() starts: reads config.toml, finds the keyboards and mice, loads Whisper on the GPU.
   2. main() waits for keyboard and mouse events in an endless loop.
@@ -25,8 +27,12 @@ This text between triple quotes is a "docstring": Python's version of a /** ... 
 
 # "import" is like "use" + autoload in PHP: it loads a module so we can use it.
 # These first modules come with Python itself (the standard library):
+import faulthandler  # Can write "where is every thread right now" into a file (see main()).
+import fcntl  # File locks (like flock() in PHP).
+import os  # Operating system things, here: environment variables (like getenv() in PHP).
 import queue  # A thread-safe waiting line: one thread puts items in, another takes them out.
 import selectors  # Waits on several devices at once and tells us which one has new data.
+import signal  # Linux signals: small messages sent to a running program (like "kill -USR1").
 import sys  # Access to the Python program itself; we use it to exit with an error message.
 import threading  # Runs functions in parallel ("threads"). PHP normally has nothing like it.
 import time  # Clocks.
@@ -36,11 +42,29 @@ from evdev import ecodes  # The names and numbers of all keys (e.g. KEY_RIGHTCTR
 
 # The other files of this app. "from audio import Recorder" loads the Recorder
 # class from audio.py, like "use App\Audio\Recorder;" in PHP.
-from audio import START_BEEP_HZ, STOP_BEEP_HZ, Recorder, play_beep
-from config import load_config
+from audio import ERROR_BEEP_HZ, START_BEEP_HZ, STOP_BEEP_HZ, Recorder, play_beep
+from config import PROJECT_DIR, load_config
 from dictation import Dictation
 from input_devices import create_virtual_keyboard, find_input_devices, take_over_mice
 from transcriber import Transcriber
+
+
+def make_sure_only_one_is_running():
+    """Stop if voice-type is already running (for example started by autostart).
+
+    We "lock" a small file. Only one program can hold the lock at a time, and Linux
+    releases it by itself when the program ends, in any way (also after a crash).
+    Returns the open file: it must stay open while the app runs, or the lock is lost.
+    """
+    # XDG_RUNTIME_DIR is the user's temporary folder (/run/user/<id>), emptied at reboot.
+    lock_path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "voice-type.lock")
+    lock_file = open(lock_path, "w")
+    try:
+        # LOCK_EX = only one holder. LOCK_NB = do not wait: fail at once if it is taken.
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("voice-type is already running.")
+    return lock_file
 
 
 def job_worker(job_queue, transcriber, dictation):
@@ -56,17 +80,44 @@ def job_worker(job_queue, transcriber, dictation):
         # "a, b = pair" unpacks it, like [$a, $b] = $pair in PHP.
         job_type, audio = job_queue.get()
 
-        if job_type == "enter":
-            dictation.press_enter()
-            continue
+        # try / except is try / catch in PHP. Without it, one error (for example
+        # Klipper not answering when we paste) would end this thread for good:
+        # the app would keep running, but nothing would be transcribed anymore.
+        # "except Exception" catches every normal error, like catch (\Throwable $e).
+        try:
+            if job_type == "enter":
+                dictation.press_enter()
+                continue
 
-        if job_type == "dictate":
-            text = transcriber.transcribe(audio)
-            if text:  # An empty text ("") counts as false.
-                dictation.type_text(text)
+            if job_type == "dictate":
+                text = transcriber.transcribe(audio)
+                if text:  # An empty text ("") counts as false.
+                    dictation.type_text(text)
+        except Exception as error:
+            # Report it in the log, beep low, and go on with the next job.
+            # The dictated text is not lost: transcriber.py already wrote it to transcripts.log.
+            print(f"{time.strftime('%H:%M:%S')} The {job_type} job failed: {error}")
+            play_beep(ERROR_BEEP_HZ)
 
 
 def main():
+    # 0. Only one voice-type at a time. Keep lock_file in a variable until main() ends:
+    #    if the file is closed, the lock is released.
+    lock_file = make_sure_only_one_is_running()  # noqa: F841 (kept on purpose)
+
+    # Freeze report (to find out where the app gets stuck when the mouse freezes).
+    # When the app hangs, run this in a terminal:
+    #   pkill -USR1 -f voice-type/main.py
+    # The app then writes the exact line where every thread is right now into
+    # freeze.log, and keeps running. faulthandler is written in C, so it works
+    # even when Python itself is stuck (for example inside the audio library).
+    # "a" = append (like fopen($path, "a") in PHP): older reports are kept.
+    # buffering=1 = write every line at once, not later.
+    # Keep freeze_file open while the app runs: faulthandler writes into it.
+    freeze_file = open(PROJECT_DIR / "freeze.log", "a", buffering=1)
+    freeze_file.write(f"--- App started at {time.strftime('%d.%m.%Y %H:%M:%S')}\n")
+    faulthandler.register(signal.SIGUSR1, file=freeze_file, all_threads=True)
+
     # 1. Read the settings.
     config = load_config()
 
@@ -92,9 +143,9 @@ def main():
     # 3. Load Whisper (see transcriber.py). Create an object without "new".
     transcriber = Transcriber(config)
 
-    # 4. The virtual keyboard and the mice (see input_devices.py).
+    # 4. The virtual keyboard (see input_devices.py).
+    # The mice are taken over later, just before the main loop (see step 8).
     virtual_keyboard = create_virtual_keyboard()
-    virtual_mice = take_over_mice(devices)
 
     dictation = Dictation(virtual_keyboard, paste_keys)
 
@@ -131,8 +182,15 @@ def main():
     pressed_at = None  # Time when that hotkey was pressed.
     other_key_pressed = False  # True if a shortcut like Ctrl+C was used.
 
-    # 8. The main loop: wait for key and mouse events, forever.
-    print(f"Ready. Hold {' or '.join(config['hotkeys'])} and speak. Press Ctrl+C here to quit.")
+    # 8. Take over the mice (see input_devices.py), only now that everything is loaded.
+    # From this moment only our loop below passes their movement on to the system.
+    # If we did this earlier (while Whisper loads), the mice would freeze
+    # for those seconds, because nobody would be passing their movement on yet.
+    virtual_mice = take_over_mice(devices)
+
+    # The main loop: wait for key and mouse events, forever.
+    # time.strftime() formats the current time, like date("H:i:s") in PHP.
+    print(f"{time.strftime('%H:%M:%S')} Ready. Hold {' or '.join(config['hotkeys'])} and speak. Press Ctrl+C here to quit.")
     try:
         while True:
             # select() waits (without using CPU) until a device has new events.
@@ -172,8 +230,11 @@ def main():
                         pressed_hotkey = event.code
                         pressed_at = time.monotonic()
                         other_key_pressed = False
-                        recorder.start()
-                        print("Recording...")
+                        # start() returns False if there is no microphone. We still
+                        # remember the pressed hotkey: on release we check for a
+                        # shortcut first, and only then beep "no microphone" (Case B).
+                        if recorder.start():
+                            print(f"{time.strftime('%H:%M:%S')} Recording...")
 
                     # Case B: the held hotkey was released -> stop recording.
                     # "elif" is "elseif" in PHP.
@@ -186,6 +247,11 @@ def main():
                         # Then throw the audio away.
                         if other_key_pressed or held_seconds < min_hold_seconds:
                             print("  (ignored: shortcut or short press)")
+                            continue
+                        # Empty audio = no microphone (see Recorder.start()).
+                        # len() is count() in PHP. Low beep, nothing to transcribe.
+                        if len(audio) == 0:
+                            play_beep(ERROR_BEEP_HZ)
                             continue
                         if config["sounds"]:
                             play_beep(STOP_BEEP_HZ)
