@@ -2,8 +2,20 @@
 # BTN_SIDE = the "back" button on the side of most mice.
 hotkeys = ["KEY_RIGHTCTRL", "BTN_SIDE"]
 
-# Mouse button that presses Enter. BTN_EXTRA = the "forward" button.
+# Mouse button for Enter and screenshots. BTN_EXTRA = the "forward" button.
+# Short click = Enter.
+# Hold it = screenshot: after screenshot_hold_seconds the screen dims (Spectacle).
+# Keep holding and move the mouse to draw the box (the selection cursor shows when
+# it is ready), release to take the image (Esc cancels). The image is saved in /tmp/voice-type/
+# and its path is pasted where the cursor is (Claude Code reads the image from that path).
+# Needs Spectacle's setting "Accept on click-and-release" turned on.
 enter_button = "BTN_EXTRA"
+screenshot_hold_seconds = 0.5
+
+# KWin tells the app when Spectacle's dimmed screen appears (kwin_screenshot.js).
+# This is a small extra wait after that, because a window can exist a moment
+# before it is drawn. Raise it if the box sometimes does not start.
+screenshot_overlay_seconds = 0.1
 
 # Ignore presses shorter than this (in seconds), for example normal Ctrl shortcuts.
 min_hold_seconds = 0.3
@@ -29,6 +41,7 @@ compute_type = "int8_float32"
 beam_size = 1
 
 # Keys the app presses to paste the text.
-# Most apps: ["KEY_LEFTCTRL", "KEY_V"]
-# Terminals like Konsole: ["KEY_LEFTCTRL", "KEY_LEFTSHIFT", "KEY_V"]
-paste_keys = ["KEY_LEFTCTRL", "KEY_V"]
+# Ctrl+Shift+V: the terminal pastes plain text itself (so tools like agy do not try to
+# read an image from the clipboard), and browsers paste plain text without formatting.
+# Ctrl+V: ["KEY_LEFTCTRL", "KEY_V"] (some apps use Ctrl+Shift+V for something else).
+paste_keys = ["KEY_LEFTCTRL", "KEY_LEFTSHIFT", "KEY_V"]

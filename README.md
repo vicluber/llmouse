@@ -2,7 +2,7 @@
 
 Push-to-talk dictation for the whole desktop. Hold **Right Ctrl** (or the mouse
 **back** button), speak, release: the text is pasted where your cursor is, in any app.
-The mouse **forward** button presses Enter.
+The mouse **forward** button presses Enter (click) or takes a screenshot (hold).
 
 Speech-to-text runs locally with Whisper (`large-v3-turbo`) on the NVIDIA GPU.
 No cloud, no API key, no cost. Spanish, English and many other languages work.
@@ -17,6 +17,14 @@ No cloud, no API key, no cost. Spanish, English and many other languages work.
 6. The text is also saved in `transcripts.log`.
 
 The mouse forward button presses Enter, after any text that is still being transcribed.
+
+Hold the forward button to take a screenshot of a region: after a moment the screen
+dims, keep holding and move the mouse to draw the box, release to take the image
+(Esc cancels). The image is saved in `/tmp/voice-type/` (emptied at reboot) and its
+path is pasted where the cursor is. Tools like Claude Code read the image from that
+path, so it is attached to your prompt.
+Needs Spectacle (the KDE screenshot app) with its setting "Accept on click-and-release"
+turned on.
 
 The keyboard is only listened to, not blocked: Right Ctrl shortcuts
 (like Right Ctrl+C) still work and are ignored by the app.
@@ -93,7 +101,9 @@ The app keeps running and writes where it is stuck into `freeze.log`.
 | Setting | What it does |
 |---|---|
 | `hotkeys` | Keys or mouse buttons to hold while speaking, any of them works (default `["KEY_RIGHTCTRL", "BTN_SIDE"]`) |
-| `enter_button` | Mouse button that presses Enter (default `BTN_EXTRA`, the forward button) |
+| `enter_button` | Mouse button that presses Enter on click and takes a screenshot on hold (default `BTN_EXTRA`, the forward button) |
+| `screenshot_hold_seconds` | Hold the Enter button at least this long for a screenshot (default `0.5`) |
+| `screenshot_overlay_seconds` | Small extra wait after KWin reports Spectacle's dimmed screen, before the box starts (default `0.1`) |
 | `min_hold_seconds` | Shorter presses are ignored (default `0.3`) |
 | `sounds` | Beeps on start and stop (`true` / `false`) |
 | `language` | `"es"`, `"en"`, or `"auto"` to detect it every time |
@@ -124,7 +134,9 @@ The Whisper model is downloaded to `models/` the first time the app starts.
 | `audio.py` | Microphone recording and beeps |
 | `input_devices.py` | Keyboards, mice, virtual keyboard |
 | `transcriber.py` | Whisper: audio to text, and the log |
-| `dictation.py` | Pastes the text, presses Enter |
+| `kwin_bridge.py` | Loads the KWin script during a screenshot and receives its messages (DBus) |
+| `kwin_screenshot.js` | KWin script: reports when Spectacle is shown, gives the focus back afterwards |
+| `dictation.py` | Pastes the text, presses Enter, takes screenshots and pastes their path |
 | `run.sh` | Start script (sets the path to the NVIDIA libraries in `.venv`) |
 | `config.toml` | Settings |
 | `requirements.txt` | Python packages |
