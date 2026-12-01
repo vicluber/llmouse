@@ -16,8 +16,11 @@ The big picture (what happens, in order):
   4. Hotkey released -> Recorder stops, the audio goes into a queue (a waiting line).
   5. A second thread (job_worker) takes audio from the queue,
      turns it into text with the Transcriber, and the Dictation pastes it.
-  6. Enter button pressed (mouse "forward") -> an Enter goes into the same queue,
+  6. Enter button clicked (mouse "forward") -> an Enter goes into the same queue,
      so it is pressed after the text that was dictated before it.
+     Enter button held longer -> Spectacle's region selection opens, and the held
+     button works like a held left button: move the mouse to draw the box, release
+     to take the image. A "screenshot" job in the queue then pastes the image path.
 
 Why a second thread: transcribing takes ~1 second. If main() did it, it could not
 listen to the keyboard during that time. With two threads, both happen at the same time.
@@ -46,6 +49,7 @@ from audio import ERROR_BEEP_HZ, START_BEEP_HZ, STOP_BEEP_HZ, Recorder, play_bee
 from config import PROJECT_DIR, load_config
 from dictation import Dictation
 from input_devices import create_virtual_keyboard, find_input_devices, take_over_mice
+from kwin_bridge import KwinBridge
 from transcriber import Transcriber
 
 
@@ -76,9 +80,10 @@ def job_worker(job_queue, transcriber, dictation):
     while True:
         # Take the next job out of the queue. If the queue is empty,
         # .get() simply waits here until main() puts a new job in.
-        # Every job is a pair (a tuple): ("dictate", audio) or ("enter", None).
+        # Every job is a pair (a tuple): ("dictate", audio), ("enter", None)
+        # or ("screenshot", (spectacle_process, file_path)).
         # "a, b = pair" unpacks it, like [$a, $b] = $pair in PHP.
-        job_type, audio = job_queue.get()
+        job_type, job_data = job_queue.get()
 
         # try / except is try / catch in PHP. Without it, one error (for example
         # Klipper not answering when we paste) would end this thread for good:
@@ -89,8 +94,15 @@ def job_worker(job_queue, transcriber, dictation):
                 dictation.press_enter()
                 continue
 
+            if job_type == "screenshot":
+                # Spectacle is already running (started by the main loop).
+                # Wait until the image is taken (or Esc pressed), then paste the path.
+                # "*job_data" spreads the pair into two parameters, like ...$array in PHP.
+                dictation.finish_screenshot(*job_data)
+                continue
+
             if job_type == "dictate":
-                text = transcriber.transcribe(audio)
+                text = transcriber.transcribe(job_data)
                 if text:  # An empty text ("") counts as false.
                     dictation.type_text(text)
         except Exception as error:
@@ -129,6 +141,8 @@ def main():
     paste_keys = [ecodes.ecodes[name] for name in config["paste_keys"]]
 
     min_hold_seconds = config["min_hold_seconds"]
+    screenshot_hold_seconds = config["screenshot_hold_seconds"]
+    screenshot_overlay_seconds = config["screenshot_overlay_seconds"]
 
     # 2. Find the keyboards and mice that have our keys/buttons.
     # If none: stop the program with this message.
@@ -147,7 +161,10 @@ def main():
     # The mice are taken over later, just before the main loop (see step 8).
     virtual_keyboard = create_virtual_keyboard()
 
-    dictation = Dictation(virtual_keyboard, paste_keys)
+    # The bridge to KWin, used for screenshots (see kwin_bridge.py).
+    kwin_bridge = KwinBridge()
+
+    dictation = Dictation(virtual_keyboard, paste_keys, kwin_bridge)
 
     # 5. Start the worker thread.
     # The queue connects the two threads: main() puts jobs in,
@@ -181,6 +198,12 @@ def main():
     pressed_hotkey = None  # Which hotkey is held right now, or None when none is held.
     pressed_at = None  # Time when that hotkey was pressed.
     other_key_pressed = False  # True if a shortcut like Ctrl+C was used.
+    enter_pressed_at = None  # Time when the Enter button was pressed, or None when not held.
+    enter_mouse_path = None  # Which mouse it was pressed on (its virtual copy gets the left clicks).
+    screenshot_started_at = None  # Time when Spectacle was started, or None.
+    left_button_down = False  # True after we sent "left button down" for the screenshot box.
+    waiting_for_overlay = False  # True while we wait for KWin's "overlay ready".
+    overlay_timeout_seconds = 3.0  # Give up waiting after this (Spectacle did not show up).
 
     # 8. Take over the mice (see input_devices.py), only now that everything is loaded.
     # From this moment only our loop below passes their movement on to the system.
@@ -195,7 +218,12 @@ def main():
         while True:
             # select() waits (without using CPU) until a device has new events.
             # It returns the devices that have something to read.
-            for selected, _ in selector.select():
+            # While the Enter button is held, wait at most 0.05 seconds: the timers
+            # at the end of the loop must run even if the mouse does not move.
+            # Otherwise (None) wait as long as needed.
+            # "a if condition else b" is the ternary operator, like condition ? a : b in PHP.
+            timeout = 0.05 if enter_pressed_at is not None else None
+            for selected, _ in selector.select(timeout):
                 device = selected.fileobj
 
                 # .read() gives all new events of that device.
@@ -260,16 +288,106 @@ def main():
                         # immediately, so we keep listening to the devices.
                         job_queue.put(("dictate", audio))
 
-                    # Case C: the Enter button was pressed -> queue an Enter.
-                    # It goes through the queue, so it waits for the text before it.
+                    # Case C: the Enter button was pressed -> only remember the time
+                    # and the mouse. A click and a hold both start with a press:
+                    # the timers below (hold) or the release (click) decide.
                     elif event.code == enter_button and event.value == 1:
-                        job_queue.put(("enter", None))
+                        enter_pressed_at = time.monotonic()
+                        enter_mouse_path = device.path
+
+                    # Case C2: the Enter button was released.
+                    elif event.code == enter_button and event.value == 0 and enter_pressed_at is not None:
+                        if left_button_down:
+                            # Screenshot: release the left button too. Spectacle
+                            # takes the image now ("Accept on click-and-release").
+                            virtual_mice[enter_mouse_path].write(ecodes.EV_KEY, ecodes.BTN_LEFT, 0)
+                            virtual_mice[enter_mouse_path].syn()
+                            print(f"{time.strftime('%H:%M:%S')}   left button up sent")
+                        elif screenshot_started_at is None:
+                            # Short click (Spectacle was not started) -> Enter.
+                            # It goes through the queue, so it waits for the text before it.
+                            job_queue.put(("enter", None))
+                        else:
+                            # Released before the box started. Spectacle stays open,
+                            # you can still drag with the left button or press Esc.
+                            print(f"{time.strftime('%H:%M:%S')}   released too early: no left button down was sent")
+
+                        # Reset everything for the next press.
+                        enter_pressed_at = None
+                        enter_mouse_path = None
+                        screenshot_started_at = None
+                        left_button_down = False
+                        waiting_for_overlay = False
 
                     # Case D: any other key was pressed while a hotkey is held
                     # -> it is a shortcut, not dictation.
                     # "is not None" is "!== null" in PHP.
                     elif event.value == 1 and pressed_hotkey is not None:
                         other_key_pressed = True
+
+            # Screenshot timers. They run after every pass of the loop
+            # (new events, or the 0.05 second timeout while the Enter button is held).
+            now = time.monotonic()
+
+            # Timer 1: the Enter button is held long enough -> start Spectacle now.
+            # We start it here (not in the worker thread), so it opens at once even if
+            # a dictation is still being transcribed. The worker only pastes the path
+            # at the end, so the order of text and image stays correct.
+            if (
+                enter_pressed_at is not None
+                and screenshot_started_at is None
+                and now - enter_pressed_at >= screenshot_hold_seconds
+            ):
+                print(f"{time.strftime('%H:%M:%S')} Screenshot: select a region...")
+                spectacle_process, file_path = dictation.start_screenshot()
+                job_queue.put(("screenshot", (spectacle_process, file_path)))
+                screenshot_started_at = now
+                waiting_for_overlay = True
+
+            # Timer 2: KWin reported that Spectacle's dimmed screen is shown
+            # (see kwin_bridge.py), plus a short extra wait (screenshot_overlay_seconds),
+            # because a window can exist a moment before it is drawn.
+            # Then "press" the left button on the virtual copy of this mouse. From now
+            # on, moving the mouse draws the box, as if you held the left button.
+            # Only for mice we took over (only they have a virtual copy).
+            overlay_ready_at = kwin_bridge.overlay_ready_at
+            if (
+                waiting_for_overlay
+                and overlay_ready_at is None
+                and now - screenshot_started_at >= overlay_timeout_seconds
+            ):
+                # KWin never reported it: do not press (it would go to the window below).
+                # Spectacle may still be open: drag with the left button, or press Esc.
+                print(f"{time.strftime('%H:%M:%S')}   no 'overlay ready' from KWin after {overlay_timeout_seconds} s, no left button down sent")
+                waiting_for_overlay = False
+
+            if (
+                waiting_for_overlay
+                and overlay_ready_at is not None
+                and enter_mouse_path in virtual_mice
+                and now - overlay_ready_at >= screenshot_overlay_seconds
+            ):
+                waiting_for_overlay = False
+                # How long Spectacle needed (useful to see in the log).
+                print(f"{time.strftime('%H:%M:%S')}   Spectacle needed {overlay_ready_at - screenshot_started_at:.2f} s")
+                # First move the mouse 1 pixel right and back (you do not see it).
+                # Why: on Wayland, KWin only checks which window is under the mouse
+                # when the mouse moves. Spectacle's dimmed screen appeared under a
+                # mouse that did not move, so without this the click could go to the
+                # window below (it would take the focus and select text there).
+                # EV_REL = relative movement, REL_X = left/right, 1 = one pixel.
+                virtual_mice[enter_mouse_path].write(ecodes.EV_REL, ecodes.REL_X, 1)
+                virtual_mice[enter_mouse_path].syn()
+                time.sleep(0.02)  # A short pause, so KWin sees two separate moves.
+                virtual_mice[enter_mouse_path].write(ecodes.EV_REL, ecodes.REL_X, -1)
+                virtual_mice[enter_mouse_path].syn()
+                time.sleep(0.02)
+
+                # Now "press" the left button: it goes to Spectacle.
+                virtual_mice[enter_mouse_path].write(ecodes.EV_KEY, ecodes.BTN_LEFT, 1)
+                virtual_mice[enter_mouse_path].syn()
+                left_button_down = True
+                print(f"{time.strftime('%H:%M:%S')}   left button down sent")
 
     # try / except / finally works like try / catch / finally in PHP.
     # Ctrl+C in the terminal raises KeyboardInterrupt: we catch it to quit nicely.
