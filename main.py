@@ -50,6 +50,7 @@ from config import PROJECT_DIR, load_config
 from dictation import Dictation
 from input_devices import create_virtual_keyboard, find_input_devices, take_over_mice
 from kwin_bridge import KwinBridge
+from media import MediaResumer
 from transcriber import Transcriber
 
 
@@ -164,7 +165,7 @@ def main():
     # The bridge to KWin, used for screenshots (see kwin_bridge.py).
     kwin_bridge = KwinBridge()
 
-    dictation = Dictation(virtual_keyboard, paste_keys, kwin_bridge)
+    dictation = Dictation(virtual_keyboard, paste_keys, kwin_bridge, config["screenshot_path_apps"])
 
     # 5. Start the worker thread.
     # The queue connects the two threads: main() puts jobs in,
@@ -193,6 +194,13 @@ def main():
         recorder = Recorder(on_microphone_ready=lambda: play_beep(START_BEEP_HZ))
     else:
         recorder = Recorder()
+
+    # Plays paused music/videos again after a recording (see media.py).
+    # None = turned off in config.toml.
+    if config["resume_media"]:
+        media_resumer = MediaResumer()
+    else:
+        media_resumer = None
 
     # State for the loop below.
     pressed_hotkey = None  # Which hotkey is held right now, or None when none is held.
@@ -261,6 +269,10 @@ def main():
                         # start() returns False if there is no microphone. We still
                         # remember the pressed hotkey: on release we check for a
                         # shortcut first, and only then beep "no microphone" (Case B).
+                        # First remember which music/videos are playing: opening the
+                        # microphone switches Bluetooth headphones and pauses them.
+                        if media_resumer is not None:
+                            media_resumer.before_recording()
                         if recorder.start():
                             print(f"{time.strftime('%H:%M:%S')} Recording...")
 
@@ -270,6 +282,13 @@ def main():
                         held_seconds = time.monotonic() - pressed_at
                         pressed_hotkey = None
                         audio = recorder.stop()
+
+                        # The microphone is closed: play the paused music/videos again
+                        # (in the background, once the headphones are back in good quality).
+                        # Here, before the checks below: the microphone was open for
+                        # shortcuts and short presses too.
+                        if media_resumer is not None:
+                            media_resumer.after_recording()
 
                         # Was it a shortcut (like Right Ctrl+C) or a very short press?
                         # Then throw the audio away.

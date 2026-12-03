@@ -1,22 +1,29 @@
-"""Dictation: types the transcribed text where the cursor is, and pastes screenshot paths."""
+"""Dictation: types the transcribed text where the cursor is, and pastes screenshots (path or image)."""
 
 import os  # Files and folders (here: create a folder, check if a file exists).
 import subprocess  # Runs other programs (like exec() / shell_exec() in PHP).
+import sys  # sys.executable = the Python that runs this app (the one in .venv).
 import threading  # Here only for threading.Event (a yes/no flag, see below).
 import time  # Sleeping.
 
 from evdev import ecodes  # The names and numbers of all keys (e.g. KEY_ENTER).
 
+from config import PROJECT_DIR
 from input_devices import press_keys
 
 
 class Dictation:
     """Pastes dictated text (clipboard + Ctrl+V) and presses Enter."""
 
-    def __init__(self, virtual_keyboard, paste_keys, kwin_bridge):
+    def __init__(self, virtual_keyboard, paste_keys, kwin_bridge, screenshot_path_apps):
         self.virtual_keyboard = virtual_keyboard
         self.paste_keys = paste_keys  # The paste shortcut, e.g. Ctrl+V.
         self.kwin_bridge = kwin_bridge  # Talks to KWin during screenshots (kwin_bridge.py).
+        # Apps that get the screenshot's path instead of the image, e.g. ["konsole"].
+        self.screenshot_path_apps = screenshot_path_apps
+
+        # The running clipboard_image.py program (holds the last pasted image), or None.
+        self.image_helper = None
 
         # A yes/no flag that both threads can use safely at the same time.
         # "Yes" (set) = the last thing that happened was a pasted dictation.
@@ -79,9 +86,9 @@ class Dictation:
         return process, file_path
 
     def finish_screenshot(self, process, file_path):
-        """Wait until Spectacle is done, then paste the file path.
+        """Wait until Spectacle is done, then paste the file path or the image itself.
 
-        Runs in the worker thread (see main.py), so the path is pasted after
+        Runs in the worker thread (see main.py), so the screenshot is pasted after
         any text that was dictated before it.
         """
         # try / finally: the KWin script is unloaded at the end in every case
@@ -103,12 +110,77 @@ class Dictation:
             time.sleep(0.1)
 
             print(f"{time.strftime('%H:%M:%S')} Screenshot: {file_path}")
-            # Paste the path, with a space after it, so you can keep typing or dictating.
-            self._paste(file_path + " ")
-            # The space is already there: the next dictation must not add another one.
-            self.last_was_dictation.clear()
+
+            # Path or image? It depends on the app you were typing in (see config.toml).
+            if self._wants_path(self.kwin_bridge.typing_app):
+                self._paste_path(file_path)
+            else:
+                self._paste_image(file_path)
         finally:
             self.kwin_bridge.unload_script()
+
+    def _wants_path(self, app):
+        """True if this app should get the image's path (e.g. a terminal), not the image."""
+        # Not known (KWin did not report it): the path is the safe choice,
+        # because pasting text works everywhere.
+        if app == "":
+            return True
+
+        # Does the app name contain one of the words from the config?
+        # .lower() = strtolower() in PHP. "in" on strings = str_contains() in PHP.
+        for word in self.screenshot_path_apps:
+            if word.lower() in app.lower():
+                return True
+        return False
+
+    def _paste_path(self, file_path):
+        """Paste the image's path as text (for terminals: Claude Code reads the file)."""
+        # Paste the path, with a space after it, so you can keep typing or dictating.
+        self._paste(file_path + " ")
+        # The space is already there: the next dictation must not add another one.
+        self.last_was_dictation.clear()
+
+    def _paste_image(self, file_path):
+        """Put the image itself in the clipboard and press Ctrl+V (for browsers and others)."""
+        # An older helper may still be running (it holds the previous image).
+        # Stop it: the new image replaces it anyway. wait() collects the ended program,
+        # so no "zombie" process is left behind.
+        if self.image_helper is not None:
+            self.image_helper.terminate()
+            self.image_helper.wait()
+            self.image_helper = None
+
+        # Start clipboard_image.py as its own program, without waiting for it to end:
+        #   .venv/bin/python clipboard_image.py /tmp/voice-type/screenshot-....png
+        # It must keep running: it gives the image to the app when you paste
+        # (see clipboard_image.py). stdout=PIPE: we can read what it prints.
+        # text=True: read it as text, not bytes.
+        helper = subprocess.Popen(
+            [sys.executable, str(PROJECT_DIR / "clipboard_image.py"), file_path],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+
+        # Wait for its one line "ready" = the image is in the clipboard now.
+        # If it fails, it ends at once and we get an empty line instead.
+        line = helper.stdout.readline()
+        helper.stdout.close()  # Nothing more to read.
+
+        if line.strip() != "ready":
+            # The helper's error message is already in voice-type.log.
+            # Fall back to the path, so the screenshot is not lost.
+            print(f"{time.strftime('%H:%M:%S')}   Image to clipboard failed, pasting the path")
+            helper.wait()
+            self._paste_path(file_path)
+            return
+
+        self.image_helper = helper
+        time.sleep(0.1)  # Give the clipboard a moment before pasting, like in _paste().
+
+        # Ctrl+V, not paste_keys: in browsers Ctrl+Shift+V pastes plain text only,
+        # and that ignores images.
+        press_keys(self.virtual_keyboard, [ecodes.KEY_LEFTCTRL, ecodes.KEY_V])
+        self.last_was_dictation.clear()
 
     def forget_last_dictation(self):
         """Called on any other key or click: the cursor may have moved, so no space next time."""

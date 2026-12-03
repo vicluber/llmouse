@@ -4,6 +4,7 @@ The KWin script (kwin_screenshot.js) runs inside KWin, KDE's window manager.
 It tells us two things over DBus (the desktop's message system):
   "OverlayReady"   Spectacle's dimmed screen is on the screen now.
   "FocusRestored"  Spectacle closed, and the window you typed in has the focus again.
+                   It also sends that window's app name, e.g. "org.kde.konsole".
 
 DBus works a bit like a small local web server: our app registers a name
 ("org.voicetype.VoiceType"), and the KWin script calls methods on that name,
@@ -41,6 +42,11 @@ class KwinBridge:
         # Set = KWin reported "FocusRestored". finish_screenshot() waits for it.
         self.focus_restored = threading.Event()
 
+        # The app name of the window you were typing in (e.g. "org.kde.konsole"),
+        # sent with "FocusRestored". "" = not known. dictation.py uses it to choose
+        # between pasting the image path or the image itself.
+        self.typing_app = ""
+
         # A script left over from a crash would still be loaded: remove it.
         self.unload_script()
 
@@ -56,6 +62,7 @@ class KwinBridge:
         """Load the KWin script for one screenshot (and forget the old signals)."""
         self.overlay_ready_at = None
         self.focus_restored.clear()
+        self.typing_app = ""
 
         # Like typing in a terminal:
         #   qdbus org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript <file> <name>
@@ -98,7 +105,9 @@ class KwinBridge:
             # The method name, e.g. "OverlayReady".
             # .get(key) is like $array[key] ?? null in PHP.
             method = message.header.fields.get(HeaderFields.member)
-            # The argument the script sent: the window class, e.g. "org.kde.spectacle".
+            # The argument the script sent: a window class (app name).
+            # For "OverlayReady" it is Spectacle's, e.g. "org.kde.spectacle".
+            # For "FocusRestored" it is the window you were typing in, e.g. "org.kde.konsole".
             window_class = message.body[0] if message.body else ""
 
             if method == "OverlayReady":
@@ -108,7 +117,10 @@ class KwinBridge:
                     print(f"{time.strftime('%H:%M:%S')}   KWin: overlay ready ({window_class})")
             elif method == "FocusRestored":
                 if not self.focus_restored.is_set():
-                    print(f"{time.strftime('%H:%M:%S')}   KWin: focus restored")
+                    # Store the app name BEFORE setting the flag: finish_screenshot()
+                    # reads it as soon as the flag is set.
+                    self.typing_app = window_class
+                    print(f"{time.strftime('%H:%M:%S')}   KWin: focus restored ({window_class})")
                 self.focus_restored.set()
 
             # Answer the call ("OK, received"), so KWin does not wait for an answer.

@@ -10,7 +10,8 @@
 //   2. When Spectacle's dimmed screen appears: tells voice-type "OverlayReady".
 //      Only then does voice-type send the fake left button press.
 //   3. When Spectacle's window closes: gives the focus back to the remembered
-//      window and tells voice-type "FocusRestored". Then voice-type pastes the path.
+//      window and tells voice-type "FocusRestored", with that window's app name
+//      (e.g. "org.kde.konsole"). Then voice-type pastes the path or the image.
 //
 // How it "tells" voice-type: with DBus, the desktop's message system.
 // voice-type listens under this name (see kwin_bridge.py, the names must match).
@@ -37,9 +38,12 @@ workspace.windowAdded.connect(function (window) {
 workspace.windowRemoved.connect(function (window) {
     if (isSpectacle(window)) {
         // Give the focus back, if the window still exists.
+        // The app name of that window ("" if there was none, or it is closed now).
+        let typingApp = "";
         if (typingWindow && !typingWindow.deleted) {
             workspace.activeWindow = typingWindow;
+            typingApp = String(typingWindow.resourceClass);
         }
-        callDBus(SERVICE, PATH, INTERFACE, "FocusRestored", String(window.resourceClass));
+        callDBus(SERVICE, PATH, INTERFACE, "FocusRestored", typingApp);
     }
 });

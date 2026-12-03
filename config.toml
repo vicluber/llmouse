@@ -6,11 +6,20 @@ hotkeys = ["KEY_RIGHTCTRL", "BTN_SIDE"]
 # Short click = Enter.
 # Hold it = screenshot: after screenshot_hold_seconds the screen dims (Spectacle).
 # Keep holding and move the mouse to draw the box (the selection cursor shows when
-# it is ready), release to take the image (Esc cancels). The image is saved in /tmp/voice-type/
-# and its path is pasted where the cursor is (Claude Code reads the image from that path).
+# it is ready), release to take the image (Esc cancels). The image is saved in /tmp/voice-type/.
+# Then, in the window you were typing in:
+# - apps in screenshot_path_apps (terminals): the image's path is pasted
+#   (Claude Code reads the image from that path)
+# - all other apps (browsers, ...): the image itself is pasted with Ctrl+V,
+#   so webpages attach it like an upload
 # Needs Spectacle's setting "Accept on click-and-release" turned on.
 enter_button = "BTN_EXTRA"
 screenshot_hold_seconds = 0.5
+
+# Apps that get the screenshot's path instead of the image.
+# A word here matches if the app's name contains it ("konsole" matches "org.kde.konsole").
+# The app name is shown in voice-type.log after each screenshot ("focus restored (...)").
+screenshot_path_apps = ["konsole"]
 
 # KWin tells the app when Spectacle's dimmed screen appears (kwin_screenshot.js).
 # This is a small extra wait after that, because a window can exist a moment
@@ -22,6 +31,11 @@ min_hold_seconds = 0.3
 
 # Beep when the microphone is ready (high) and when recording stops (low).
 sounds = true
+
+# Play music/videos (YouTube, ...) again after a recording.
+# Bluetooth headphones switch to "headset" mode while the microphone is open,
+# and that pauses them. Only players that were playing before are started again.
+resume_media = true
 
 # "es", "en", or "auto" to detect the language every time.
 language = "auto"

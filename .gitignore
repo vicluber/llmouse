@@ -5,6 +5,9 @@ __pycache__/
 # Whisper model (downloaded on first start)
 models/
 
+# LLM for voice commands (commands branch): llama-server and the Qwen model (downloaded separately)
+llm/
+
 # Your dictated texts (private)
 transcripts.log
 
