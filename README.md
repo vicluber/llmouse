@@ -36,14 +36,13 @@ also after a crash or a power cut.
 
 ## Requirements
 
-- Linux with **KDE Plasma on Wayland** (the clipboard is set through Klipper with `qdbus`)
-- **NVIDIA GPU** with about 3 GB free video memory and the NVIDIA driver installed
-  (CUDA libraries are installed inside `.venv`, not on the system)
-- **Python 3** and [`uv`](https://github.com/astral-sh/uv)
-- **PortAudio** (`libportaudio.so`, usually already installed)
-- Your user in the **`input` group**, so the app can read the keyboard
-- Write access to `/dev/uinput` (KDE gives it to the logged-in user), to press Ctrl+V
+- **Manjaro KDE** (or another Arch-based Linux) with **KDE Plasma 6 on Wayland**
+- **An NVIDIA card** with about 3 GB free video memory and the NVIDIA driver installed.
+  This is required: Whisper (faster-whisper) only runs on NVIDIA cards (CUDA).
+  AMD and Intel graphics are not supported.
 - About 4–5 GB disk space (2.5 GB `.venv`, 1.6 GB model)
+
+Everything else is set up by `install.sh` (see [Setup](#setup)).
 
 ## Start / stop
 
@@ -67,7 +66,7 @@ where you can turn it off or remove it).
 - There is no terminal: the console output goes to `voice-type.log` (overwritten at every login).
 - If the project folder no longer exists (deleted or moved), the autostart file
   **deletes itself** at the next login, so no broken entry is left behind.
-  After moving the folder, create the autostart file again with the new path.
+  After moving the folder, run `./install.sh` again to create it with the new path.
 - Only one copy can run at a time: a second one stops with "voice-type is already running".
 
 **Stop it** (without a terminal, for example after autostart):
@@ -118,10 +117,22 @@ The app keeps running and writes where it is stuck into `freeze.log`.
 From the project folder:
 
 ```bash
-uv venv .venv
-uv pip install --python .venv/bin/python -r requirements.txt
-sudo gpasswd -a $USER input   # then log out and back in
+./install.sh
 ```
+
+It asks for your password when something must be installed. It:
+
+1. Stops if no working NVIDIA driver is found (`nvidia-smi`).
+2. Installs missing packages with `pacman`: `spectacle` (screenshots), `qt5-tools`
+   (`qdbus`, to talk to Klipper and KWin), `uv` (Python environment), `portaudio` (microphone).
+3. Creates `.venv` and installs the Python libraries from `requirements.txt`
+   (including the NVIDIA libraries, inside `.venv`, not on the system).
+4. Adds your user to the `input` group, so the app can read the keyboard and mouse.
+5. Turns on Spectacle's setting "Accept on click-and-release".
+6. Creates the autostart file (see below).
+
+Then log out and log in again (needed for the `input` group). The app starts by itself.
+You can run `install.sh` again at any time: steps that are already done are skipped.
 
 The Whisper model is downloaded to `models/` the first time the app starts.
 
@@ -138,6 +149,7 @@ The Whisper model is downloaded to `models/` the first time the app starts.
 | `kwin_screenshot.js` | KWin script: reports when Spectacle is shown, gives the focus back afterwards |
 | `dictation.py` | Pastes the text, presses Enter, takes screenshots and pastes their path |
 | `run.sh` | Start script (sets the path to the NVIDIA libraries in `.venv`) |
+| `install.sh` | Setup: packages, `.venv`, `input` group, Spectacle setting, autostart |
 | `config.toml` | Settings |
 | `requirements.txt` | Python packages |
 | `transcripts.log` | All dictated texts, with date, language and time taken |

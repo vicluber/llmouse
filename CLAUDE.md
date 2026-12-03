@@ -22,8 +22,7 @@ pasted where the cursor is. Personal "lab" project of the user (not published).
 - `commands`: paused experiment with voice commands through a local LLM. It did not
   work well enough for the user. A future idea is a fixed list of spoken commands
   instead of an LLM. Fixes useful for dictation were moved to `main` by hand.
-- A future installable version (pacman package / PKGBUILD) will be a **separate
-  project and repository**, built only when the app is stable. Not in this folder.
+- Installing: `install.sh` in this repo (user's choice). NVIDIA only, no AMD/Intel support.
 
 ## Files (one job per file)
 
@@ -38,6 +37,7 @@ pasted where the cursor is. Personal "lab" project of the user (not published).
 | `kwin_bridge.py` | Loads/unloads `kwin_screenshot.js` in KWin (`qdbus`), DBus listener (`jeepney`) for "OverlayReady" / "FocusRestored" |
 | `kwin_screenshot.js` | KWin script used during one screenshot: reports Spectacle's window, restores the focus |
 | `run.sh` | Sets `LD_LIBRARY_PATH` for the NVIDIA libs in `.venv`, starts `main.py` with full path |
+| `install.sh` | Setup on Manjaro KDE: checks NVIDIA, pacman packages, `.venv`, `input` group, Spectacle setting, autostart file |
 
 Not in git: `.venv/`, `models/` (Whisper), logs (`transcripts.log`, `voice-type.log`, `freeze.log`).
 
